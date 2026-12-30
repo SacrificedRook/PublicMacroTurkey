@@ -1,0 +1,1291 @@
+-- ============================================================
+-- Turkey Map, TV SPIDER, GREEN LASER, REPAIR DRONE, SCIENCE FARM, PUMPKIN FARM
+-- 1RA Macro — v9 (35.9 zoom, split wave auto-skip: 2-28 & 31-44)
+-- ============================================================
+
+if _G.RA1_MacroActive and not _G.RA1_MacroDead then return end
+_G.RA1_MacroActive = true
+_G.RA1_MacroDead = false
+
+local Players             = game:GetService("Players")
+local ReplicatedStorage   = game:GetService("ReplicatedStorage")
+local UserInputService    = game:GetService("UserInputService")
+local CoreGui             = game:GetService("CoreGui")
+local Workspace           = game:GetService("Workspace")
+local TweenService        = game:GetService("TweenService")
+local VirtualInputManager = game:GetService("VirtualInputManager")
+local RunService          = game:GetService("RunService")
+local GuiService          = game:GetService("GuiService")
+
+local player = Players.LocalPlayer
+local camera = Workspace.CurrentCamera
+
+local THEME = {
+    accent   = Color3.fromRGB(255, 20, 60),
+    bgDark   = Color3.fromRGB(10, 10, 10),
+    white    = Color3.fromRGB(255, 255, 255),
+    offGrey  = Color3.fromRGB(60, 60, 60),
+}
+
+local function getGuiParent()
+    local ok = pcall(function()
+        local t = Instance.new("ScreenGui"); t.Parent = CoreGui; t:Destroy()
+    end)
+    if ok then return CoreGui end
+    return player:WaitForChild("PlayerGui")
+end
+local GUIPARENT = getGuiParent()
+
+local RA1_REJOIN_URL = "RAW-GITHUB-LINK"
+local RA1_FILENAME   = "1RA.lua"
+
+-- ============================================================
+-- 4 TOP-RIGHT CLICKTHROUGH RED STATUS UIS
+-- ============================================================
+local overlayGui = Instance.new("ScreenGui")
+overlayGui.Name = "RA1_LiveStatus"
+overlayGui.IgnoreGuiInset = true
+overlayGui.ResetOnSpawn = false
+overlayGui.DisplayOrder = 999
+overlayGui.Parent = GUIPARENT
+
+local function createStatusLabel(name, order)
+    local frame = Instance.new("Frame")
+    frame.Name = name
+    frame.Size = UDim2.new(0, 190, 0, 26)
+    frame.Position = UDim2.new(1, -200, 0, 10 + (order * 30))
+    frame.BackgroundTransparency = 1
+    frame.BorderSizePixel = 0
+    frame.Active = false
+    frame.Parent = overlayGui
+
+    local label = Instance.new("TextLabel")
+    label.Name = "ValueLabel"
+    label.Size = UDim2.new(1, 0, 1, 0)
+    label.BackgroundTransparency = 1
+    label.Text = "—"
+    label.TextColor3 = THEME.accent
+    label.TextStrokeTransparency = 0.5
+    label.TextStrokeColor3 = THEME.bgDark
+    label.TextScaled = false
+    label.TextSize = 14
+    label.Font = Enum.Font.Code
+    label.TextXAlignment = Enum.TextXAlignment.Right
+    label.Parent = frame
+    return frame, label
+end
+
+local mouseFrame, mouseLabel = createStatusLabel("MousePosUI", 0)
+local viewportFrame, viewportLabel = createStatusLabel("ViewportUI", 1)
+local avatarFrame, avatarLabel = createStatusLabel("AvatarPosUI", 2)
+local cameraFrame, cameraLabel = createStatusLabel("CameraUI", 3)
+
+task.spawn(function()
+    while not _G.RA1_MacroDead do
+        local mousePos = UserInputService:GetMouseLocation()
+        mouseLabel.Text = string.format("Mouse: %d, %d", mousePos.X, mousePos.Y)
+
+        local cam = Workspace.CurrentCamera
+        if cam then
+            local vp = cam.ViewportSize
+            if vp.X > 1 and vp.Y > 1 then
+                viewportLabel.Text = string.format("Viewport: %.1f x %.1f", vp.X, vp.Y)
+            end
+        end
+
+        local char = player.Character
+        if char then
+            local root = char:FindFirstChild("HumanoidRootPart")
+            if root then
+                local pos = root.Position
+                avatarLabel.Text = string.format("Avatar: (%.0f, %.0f, %.0f)", pos.X, pos.Y, pos.Z)
+                if cam then
+                    local distance = (cam.CFrame.Position - pos).Magnitude
+                    cameraLabel.Text = string.format("Camera: %.1f", distance)
+                end
+            end
+        end
+        task.wait(0.05)
+    end
+end)
+
+-- ============================================================
+-- WAVE AUTO-SKIP (SPLIT: skips waves 2-28 and 31-44)
+--   - Starts skipping at Wave 2
+--   - Stops at Wave 29 (does not skip 29 or 30)
+--   - Resumes at Wave 31
+--   - Stops at Wave 45
+-- ============================================================
+local SKIP_COOLDOWN     = 0.5
+local POLL_INTERVAL     = 0.1
+local DISCOVER_COOLDOWN = 2
+
+local RA1AutoSkipEnabled = true
+local currentWave     = 0
+local reachedEnd      = false
+local lastSkipTime    = 0
+local skipRemote      = nil
+local waveSource      = nil
+local lastDiscover    = 0
+
+local function shouldAutoSkip(w)
+    return (w >= 2 and w < 29) or (w >= 31 and w < 45)
+end
+
+local function findSkipRemote()
+    for _, obj in ipairs(ReplicatedStorage:GetDescendants()) do
+        if obj:IsA("RemoteEvent") and obj.Name:lower():find("skip", 1, true) then return obj end
+    end
+    return nil
+end
+
+local function discoverWaveSource()
+    for _, obj in ipairs(ReplicatedStorage:GetDescendants()) do
+        if (obj:IsA("IntValue") or obj:IsA("NumberValue")) and obj.Name:lower():find("wave", 1, true) then
+            return { kind = "value", obj = obj }
+        end
+    end
+    for _, name in ipairs({"Wave", "wave", "CurrentWave", "currentWave", "Current_Wave", "WaveNumber"}) do
+        local v = Workspace:GetAttribute(name)
+        if type(v) == "number" then return { kind = "attribute", name = name } end
+    end
+    local pg = player:FindFirstChild("PlayerGui")
+    if pg then
+        for _, obj in ipairs(pg:GetDescendants()) do
+            if obj:IsA("TextLabel") and obj.Text and obj.Text:match("[Ww]ave%s*[:%-]?%s*%d+") then
+                return { kind = "label", obj = obj }
+            end
+        end
+    end
+    return nil
+end
+
+local function readWave()
+    if not waveSource then
+        if os.clock() - lastDiscover < DISCOVER_COOLDOWN then return nil end
+        lastDiscover = os.clock()
+        waveSource = discoverWaveSource()
+        if not waveSource then return nil end
+    end
+    if waveSource.kind == "value" then
+        if not waveSource.obj or not waveSource.obj.Parent then waveSource = nil; return nil end
+        return math.floor(waveSource.obj.Value)
+    elseif waveSource.kind == "attribute" then
+        local v = Workspace:GetAttribute(waveSource.name)
+        if type(v) ~= "number" then waveSource = nil; return nil end
+        return math.floor(v)
+    elseif waveSource.kind == "label" then
+        if not waveSource.obj or not waveSource.obj.Parent then waveSource = nil; return nil end
+        local n = waveSource.obj.Text:match("[Ww]ave%s*[:%-]?%s*(%d+)")
+        return n and tonumber(n) or nil
+    end
+end
+
+local function fireSkip()
+    if not skipRemote or not skipRemote.Parent then skipRemote = findSkipRemote() end
+    if not skipRemote then return end
+    pcall(function() skipRemote:FireServer() end)
+end
+
+task.spawn(function()
+    while not _G.RA1_MacroDead do
+        task.wait(POLL_INTERVAL)
+        if not skipRemote then skipRemote = findSkipRemote() end
+
+        local wave = readWave()
+        if wave and wave ~= currentWave then currentWave = wave end
+
+        if currentWave >= 45 and not reachedEnd then
+            reachedEnd = true
+            print("[1RA] Reached wave 45 — Auto skip stop.")
+        end
+
+        if RA1AutoSkipEnabled and not reachedEnd and skipRemote
+           and shouldAutoSkip(currentWave)
+           and os.clock() - lastSkipTime >= SKIP_COOLDOWN then
+            fireSkip()
+            lastSkipTime = os.clock()
+        end
+    end
+end)
+
+local function getQueueOnTeleport()
+    if type(queue_on_teleport) == "function" then return queue_on_teleport end
+    if type(queueonteleport)   == "function" then return queueonteleport end
+    local env = (type(getgenv) == "function" and getgenv()) or _G
+    if env then
+        if type(env.queue_on_teleport) == "function" then return env.queue_on_teleport end
+        if type(env.queueonteleport)   == "function" then return env.queueonteleport end
+    end
+    if type(syn)    == "table" and type(syn.queue_on_teleport)    == "function" then return syn.queue_on_teleport end
+    if type(fluxus) == "table" and type(fluxus.queue_on_teleport) == "function" then return fluxus.queue_on_teleport end
+    if type(krnl)   == "table" and type(krnl.queue_on_teleport)   == "function" then return krnl.queue_on_teleport end
+    return nil
+end
+
+local function queueAutoRejoin()
+    local q = getQueueOnTeleport()
+    if not q then return false end
+    if RA1_REJOIN_URL ~= "" then
+        local loader = string.format([[
+            local url = %q
+            local ok, src = pcall(function() return game:HttpGet(url, true) end)
+            if ok and src then loadstring(src)() end
+        ]], RA1_REJOIN_URL)
+        pcall(q, loader)
+    end
+end
+
+local lockConnection = nil
+local cameraLocked = false
+local savedWalkSpeed = 16
+local savedJumpPower = 50
+
+local function startCameraLock(targetCFrame)
+    if lockConnection then lockConnection:Disconnect(); lockConnection = nil end
+    camera.CameraType = Enum.CameraType.Scriptable
+    lockConnection = RunService.RenderStepped:Connect(function() camera.CFrame = targetCFrame end)
+end
+
+local function stopCameraLock()
+    if lockConnection then lockConnection:Disconnect(); lockConnection = nil end
+    camera.CameraType = Enum.CameraType.Custom
+    if player.Character then camera.CameraSubject = player.Character:FindFirstChild("Humanoid") end
+    cameraLocked = false
+end
+
+local gui = Instance.new("ScreenGui")
+gui.Name = "1RA_UI"
+gui.ResetOnSpawn = false
+gui.Parent = GUIPARENT
+
+local frame = Instance.new("Frame")
+frame.Size = UDim2.new(0, 260, 0, 195)
+frame.Position = UDim2.new(0, 10, 1, -205)
+frame.BackgroundColor3 = THEME.bgDark
+frame.BorderSizePixel = 0
+frame.Active = true
+frame.Parent = gui
+
+local dragging, dragInput, dragStart, startPos
+local function update(input)
+    local delta = input.Position - dragStart
+    frame.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
+end
+
+frame.InputBegan:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+        dragging = true; dragStart = input.Position; startPos = frame.Position
+        input.Changed:Connect(function()
+            if input.UserInputState == Enum.UserInputState.End then dragging = false end
+        end)
+    end
+end)
+
+frame.InputChanged:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
+        dragInput = input
+    end
+end)
+
+UserInputService.InputChanged:Connect(function(input)
+    if input == dragInput and dragging then update(input) end
+end)
+
+local title = Instance.new("TextLabel")
+title.Size = UDim2.new(1, 0, 0, 28)
+title.BackgroundTransparency = 1
+title.Text = "1RA"
+title.TextColor3 = THEME.accent
+title.TextStrokeTransparency = 1
+title.Font = Enum.Font.GothamBold
+title.TextSize = 16
+title.Parent = frame
+
+local function makeToggleRow(y, labelText, defaultOn, callback)
+    local row = Instance.new("Frame")
+    row.Size = UDim2.new(1, -16, 0, 26)
+    row.Position = UDim2.new(0, 8, 0, y)
+    row.BackgroundTransparency = 1
+    row.Parent = frame
+
+    local lbl = Instance.new("TextLabel")
+    lbl.Size = UDim2.new(1, -70, 1, 0)
+    lbl.BackgroundTransparency = 1
+    lbl.Text = labelText
+    lbl.TextColor3 = THEME.white
+    lbl.TextStrokeTransparency = 1
+    lbl.Font = Enum.Font.Gotham
+    lbl.TextSize = 12
+    lbl.TextXAlignment = Enum.TextXAlignment.Left
+    lbl.Parent = row
+
+    local btn = Instance.new("TextButton")
+    btn.Size = UDim2.new(0, 54, 0, 20)
+    btn.Position = UDim2.new(1, -54, 0.5, -10)
+    btn.BackgroundColor3 = defaultOn and THEME.accent or THEME.offGrey
+    btn.Text = ""
+    btn.BorderSizePixel = 0
+    btn.Parent = row
+
+    local on = defaultOn
+    btn.MouseButton1Click:Connect(function()
+        if _G.RA1_MacroDead then return end
+        on = not on
+        btn.BackgroundColor3 = on and THEME.accent or THEME.offGrey
+        callback(on)
+    end)
+end
+
+makeToggleRow(34, "Auto Skip", true, function(on) RA1AutoSkipEnabled = on end)
+
+local startBtn = Instance.new("TextButton")
+startBtn.Size = UDim2.new(1, -16, 0, 34)
+startBtn.Position = UDim2.new(0, 8, 0, 104)
+startBtn.BackgroundColor3 = THEME.accent
+startBtn.Text = "Start in 5s"
+startBtn.TextColor3 = THEME.white
+startBtn.TextStrokeTransparency = 1
+startBtn.Font = Enum.Font.GothamBold
+startBtn.TextSize = 14
+startBtn.BorderSizePixel = 0
+startBtn.AutoButtonColor = false
+startBtn.Active = false
+startBtn.Parent = frame
+
+local unlockBtn = Instance.new("TextButton")
+unlockBtn.Size = UDim2.new(1, -16, 0, 34)
+unlockBtn.Position = UDim2.new(0, 8, 0, 148)
+unlockBtn.BackgroundColor3 = THEME.accent
+unlockBtn.Text = "Stop"
+unlockBtn.TextColor3 = THEME.white
+unlockBtn.TextStrokeTransparency = 1
+unlockBtn.Font = Enum.Font.GothamBold
+unlockBtn.TextSize = 14
+unlockBtn.BorderSizePixel = 0
+unlockBtn.Parent = frame
+
+-- INPUT LOG — paste logger output here
+local INPUT_LOG = [==[
+
+Wave 2 started - 00:00.00
+M 412,256 @ 00:04.12
+M 417,244 @ 00:04.19
+M 424,226 @ 00:04.26
+M 435,206 @ 00:04.34
+M 440,197 @ 00:04.41
+M 444,193 @ 00:04.54
+M 448,189 @ 00:04.62
+M 453,181 @ 00:04.69
+K [1] - 00:04.79
+M 455,176 @ 00:05.08
+K [1] - 00:05.41
+M 460,174 @ 00:06.06
+8C 460,174 - 00:06.58
+Wave 3 started - 00:08.12
+M 460,174 @ 00:11.59
+K [E] - 00:15.94
+Wave 4 started - 00:15.99
+K [E] - 00:19.76
+K [E] - 00:22.03
+Wave 5 started - 00:23.84
+K [E] - 00:24.49
+K [E] - 00:27.29
+Wave 6 started - 00:31.67
+K [E] - 00:32.97
+K [E] - 00:35.59
+Wave 7 started - 00:39.34
+K [E] - 00:40.11
+K [E] - 00:44.04
+Wave 8 started - 00:47.16
+K [E] - 00:48.11
+K [E] - 00:54.06
+Wave 9 started - 00:55.02
+K [E] - 00:55.62
+K [E] - 00:59.78
+Wave 10 started - 01:02.77
+K [E] - 01:06.46
+K [E] - 01:09.92
+Wave 11 started - 01:10.61
+K [E] - 01:15.62
+Wave 12 started - 01:18.45
+K [E] - 01:20.59
+K [E] - 01:22.41
+K [E] - 01:25.21
+Wave 13 started - 01:26.27
+K [E] - 01:28.59
+K [E] - 01:31.62
+K [E] - 01:33.31
+Wave 14 started - 01:34.07
+K [E] - 01:36.39
+K [E] - 01:39.67
+Wave 15 started - 01:41.94
+M 467,181 @ 01:42.27
+M 501,215 @ 01:42.34
+M 547,253 @ 01:42.42
+M 592,282 @ 01:42.51
+M 660,311 @ 01:42.59
+M 702,325 @ 01:42.67
+M 731,342 @ 01:42.74
+M 748,353 @ 01:42.81
+M 767,366 @ 01:42.88
+M 793,377 @ 01:42.95
+M 802,379 @ 01:43.02
+M 811,380 @ 01:43.21
+M 819,381 @ 01:43.35
+M 824,381 @ 01:43.82
+K [4] - 01:44.04
+K [4] - 01:45.62
+8C 825,378 - 01:46.12
+K [E] - 01:48.74
+K [E] - 01:48.99
+Wave 16 started - 01:49.84
+K [E] - 01:50.00
+K [E] - 01:50.72
+M 825,378 @ 01:51.14
+M 824,383 @ 01:52.35
+K [E] - 01:53.02
+K [E] - 01:54.79
+K [E] - 01:56.14
+M 819,383 @ 01:57.09
+M 814,383 @ 01:57.22
+Wave 17 started - 01:57.40
+M 809,381 @ 01:57.45
+M 803,380 @ 01:57.59
+K [4] - 01:58.04
+K [4] - 01:59.14
+8C 800,380 - 02:00.67
+K [E] - 02:03.21
+K [E] - 02:03.82
+K [E] - 02:04.62
+Wave 18 started - 02:05.24
+K [E] - 02:05.25
+M 800,380 @ 02:05.69
+K [E] - 02:06.14
+K [E] - 02:06.87
+K [E] - 02:07.72
+M 794,380 @ 02:08.85
+M 789,380 @ 02:08.97
+K [4] - 02:09.14
+M 784,380 @ 02:09.14
+M 779,380 @ 02:09.54
+K [4] - 02:10.24
+6C 779,380 - 02:11.01
+Wave 19 started - 02:12.79
+K [E] - 02:13.39
+K [E] - 02:14.12
+K [E] - 02:14.89
+K [E] - 02:15.77
+M 777,381 @ 02:16.02
+K [E] - 02:16.65
+K [E] - 02:17.59
+M 773,384 @ 02:18.39
+M 768,385 @ 02:18.47
+M 759,385 @ 02:18.60
+K [4] - 02:18.79
+M 754,385 @ 02:18.87
+K [4] - 02:20.01
+6C 752,381 - 02:20.64
+Wave 20 started - 02:20.87
+K [E] - 02:22.14
+K [E] - 02:22.84
+K [E] - 02:23.60
+K [E] - 02:24.14
+K [E] - 02:24.92
+M 753,381 @ 02:25.65
+K [E] - 02:25.80
+M 747,380 @ 02:26.14
+M 705,368 @ 02:26.22
+M 681,363 @ 02:26.29
+M 656,359 @ 02:26.36
+M 589,348 @ 02:26.44
+M 545,335 @ 02:26.50
+M 486,311 @ 02:26.59
+M 464,299 @ 02:26.67
+M 454,290 @ 02:26.75
+M 448,282 @ 02:26.82
+M 444,266 @ 02:26.89
+M 443,256 @ 02:26.97
+M 440,251 @ 02:27.04
+M 439,246 @ 02:27.19
+K [5] - 02:27.27
+M 439,240 @ 02:27.28
+M 439,235 @ 02:27.47
+M 441,230 @ 02:27.59
+M 443,225 @ 02:27.87
+M 446,221 @ 02:28.02
+M 448,216 @ 02:28.30
+M 451,212 @ 02:28.71
+Wave 21 started - 02:28.77
+M 453,207 @ 02:28.85
+M 455,202 @ 02:29.29
+M 453,207 @ 02:29.52
+8C 454,209 - 02:30.25
+K [E] - 02:33.34
+K [E] - 02:34.19
+K [E] - 02:35.09
+M 454,209 @ 02:35.27
+K [E] - 02:35.97
+Wave 22 started - 02:36.30
+K [E] - 02:38.92
+K [E] - 02:41.05
+K [E] - 02:43.89
+Wave 23 started - 02:44.15
+K [E] - 02:45.62
+K [E] - 02:47.19
+K [E] - 02:49.85
+Wave 24 started - 02:51.97
+K [E] - 02:52.03
+K [E] - 02:54.20
+K [E] - 02:56.32
+K [E] - 02:57.72
+K [E] - 02:59.17
+Wave 25 started - 02:59.85
+K [E] - 03:00.30
+K [E] - 03:01.53
+K [E] - 03:03.05
+K [E] - 03:04.39
+M 458,212 @ 03:04.98
+M 472,226 @ 03:05.05
+M 508,250 @ 03:05.12
+M 545,272 @ 03:05.20
+M 591,297 @ 03:05.29
+M 646,322 @ 03:05.37
+M 658,331 @ 03:05.45
+M 680,353 @ 03:05.53
+M 690,370 @ 03:05.60
+M 697,377 @ 03:05.67
+M 711,384 @ 03:05.75
+M 718,387 @ 03:05.82
+M 723,388 @ 03:05.89
+K [4] - 03:06.22
+K [4] - 03:07.28
+Wave 26 started - 03:07.42
+K [4] - 03:08.29
+9C 727,390 - 03:08.91
+K [E] - 03:12.50
+K [E] - 03:13.29
+M 729,390 @ 03:13.92
+K [E] - 03:14.10
+K [E] - 03:14.69
+K [E] - 03:15.37
+Wave 27 started - 03:15.52
+K [E] - 03:15.98
+K [E] - 03:16.67
+K [E] - 03:17.40
+K [E] - 03:18.12
+K [E] - 03:19.28
+M 724,389 @ 03:19.37
+M 710,384 @ 03:19.43
+M 691,377 @ 03:19.50
+M 664,367 @ 03:19.58
+M 627,349 @ 03:19.67
+M 611,335 @ 03:19.75
+M 576,308 @ 03:19.82
+M 549,282 @ 03:19.90
+M 528,252 @ 03:19.98
+M 514,239 @ 03:20.05
+M 507,232 @ 03:20.13
+M 504,225 @ 03:20.22
+M 504,220 @ 03:20.32
+M 504,214 @ 03:20.43
+M 500,211 @ 03:20.55
+M 495,211 @ 03:20.62
+K [3] - 03:20.78
+M 490,210 @ 03:20.82
+K [3] - 03:22.37
+M 494,207 @ 03:23.10
+M 501,209 @ 03:23.18
+Wave 28 started - 03:23.38
+M 510,212 @ 03:23.73
+K [3] - 03:24.37
+8C 509,208 - 03:24.89
+K [E] - 03:27.90
+K [E] - 03:28.35
+K [E] - 03:28.82
+K [E] - 03:29.35
+M 509,208 @ 03:29.90
+K [E] - 03:30.14
+Wave 29 started - 03:31.00
+K [E] - 03:31.02
+M 509,213 @ 03:31.28
+M 507,218 @ 03:31.35
+M 507,223 @ 03:31.42
+M 507,228 @ 03:31.52
+M 506,233 @ 03:31.67
+M 505,238 @ 03:31.82
+M 504,243 @ 03:31.95
+M 503,249 @ 03:32.07
+M 501,254 @ 03:32.17
+K [2] - 03:32.25
+M 500,259 @ 03:32.36
+M 498,266 @ 03:32.57
+M 496,271 @ 03:32.79
+M 494,276 @ 03:32.97
+M 493,281 @ 03:33.13
+M 491,287 @ 03:33.35
+M 488,291 @ 03:33.98
+M 484,288 @ 03:34.27
+M 480,284 @ 03:34.57
+K [2] - 03:35.42
+K [2] - 03:36.70
+8C 480,284 - 03:37.64
+K [E] - 03:41.40
+K [E] - 03:42.25
+M 480,284 @ 03:42.65
+K [E] - 03:43.17
+K [E] - 03:44.24
+K [E] - 03:46.03
+K [E] - 03:47.41
+K [E] - 03:49.82
+K [E] - 03:51.92
+K [E] - 03:53.50
+K [E] - 03:57.20
+K [E] - 04:00.23
+K [E] - 04:03.64
+Wave 30 started - 04:04.58
+K [E] - 04:09.00
+K [E] - 04:11.51
+K [E] - 04:13.38
+K [E] - 04:15.60
+K [E] - 04:18.93
+K [E] - 04:21.43
+Wave 31 started - 04:22.80
+K [E] - 04:23.85
+K [E] - 04:25.57
+K [E] - 04:28.57
+Wave 32 started - 04:30.67
+K [E] - 04:30.80
+K [E] - 04:33.20
+K [E] - 04:35.88
+Wave 33 started - 04:38.75
+K [E] - 04:39.15
+K [E] - 04:41.95
+K [E] - 04:44.05
+Wave 34 started - 04:46.32
+K [E] - 04:47.01
+K [E] - 04:49.35
+K [E] - 04:52.58
+Wave 35 started - 04:54.18
+K [E] - 04:54.37
+K [E] - 04:58.48
+K [E] - 05:01.10
+Wave 36 started - 05:01.98
+K [E] - 05:03.26
+K [E] - 05:05.70
+K [E] - 05:07.91
+Wave 37 started - 05:09.81
+K [E] - 05:09.93
+K [E] - 05:11.93
+K [E] - 05:14.35
+K [E] - 05:16.53
+Wave 38 started - 05:17.43
+K [E] - 05:18.26
+K [E] - 05:20.78
+K [E] - 05:23.31
+Wave 39 started - 05:25.25
+K [E] - 05:26.40
+K [E] - 05:30.93
+Wave 40 started - 05:33.09
+K [E] - 05:33.20
+K [E] - 05:35.68
+M 487,277 @ 05:35.83
+M 494,270 @ 05:35.90
+M 501,265 @ 05:35.98
+M 509,262 @ 05:36.06
+M 518,260 @ 05:36.13
+M 533,258 @ 05:36.25
+M 540,257 @ 05:36.33
+M 554,256 @ 05:36.41
+M 561,255 @ 05:36.48
+K [2] - 05:36.71
+M 566,255 @ 05:37.10
+M 565,260 @ 05:37.91
+M 560,261 @ 05:38.13
+M 558,267 @ 05:38.21
+M 557,272 @ 05:38.30
+M 554,278 @ 05:38.60
+M 550,283 @ 05:38.76
+M 555,283 @ 05:40.73
+Wave 41 started - 05:40.91
+M 560,281 @ 05:40.96
+M 565,279 @ 05:41.25
+M 567,272 @ 05:41.46
+M 568,265 @ 05:41.55
+M 568,256 @ 05:41.61
+M 569,248 @ 05:41.70
+M 569,242 @ 05:41.82
+M 566,237 @ 05:41.91
+M 565,244 @ 05:42.60
+M 567,252 @ 05:42.66
+M 579,286 @ 05:42.75
+M 580,294 @ 05:42.83
+M 581,303 @ 05:42.90
+M 581,312 @ 05:43.01
+M 577,322 @ 05:43.08
+M 575,327 @ 05:43.20
+M 572,331 @ 05:43.31
+M 562,332 @ 05:43.46
+M 552,328 @ 05:43.55
+M 550,322 @ 05:44.25
+M 549,313 @ 05:44.33
+M 549,307 @ 05:44.40
+M 547,299 @ 05:44.50
+M 546,294 @ 05:44.61
+M 546,289 @ 05:44.80
+M 549,285 @ 05:45.21
+M 554,285 @ 05:45.66
+8C 555,285 - 05:46.68
+Wave 42 started - 05:48.49
+K [E] - 05:50.03
+K [E] - 05:51.08
+M 555,285 @ 05:51.69
+K [E] - 05:51.88
+K [E] - 05:52.85
+K [E] - 05:53.99
+K [E] - 05:55.31
+Wave 43 started - 05:56.39
+K [E] - 05:56.88
+K [E] - 06:01.55
+K [E] - 06:03.98
+Wave 44 started - 06:04.26
+K [E] - 06:08.03
+Wave 45 started - 06:12.08
+K [E] - 06:14.33
+K [E] - 06:18.34
+K [E] - 06:21.79
+K [E] - 06:26.30
+K [E] - 06:30.08
+K [E] - 06:34.78
+K [E] - 06:38.89
+K [E] - 06:41.74
+K [E] - 06:45.18
+K [E] - 06:46.96
+Wave 46 started - 06:47.34
+K [E] - 06:48.93
+K [E] - 06:50.96
+K [E] - 06:53.19
+K [E] - 06:56.56
+K [E] - 07:00.06
+K [E] - 07:03.06
+K [E] - 07:05.08
+K [E] - 07:07.09
+Wave 47 started - 07:08.52
+K [E] - 07:10.53
+K [E] - 07:12.46
+K [E] - 07:13.93
+K [E] - 07:16.81
+K [E] - 07:20.16
+K [E] - 07:22.39
+K [E] - 07:24.17
+Wave 48 started - 07:24.98
+K [E] - 07:26.39
+K [E] - 07:27.91
+K [E] - 07:29.04
+K [E] - 07:30.03
+K [E] - 07:31.16
+K [E] - 07:33.58
+K [E] - 07:34.52
+K [E] - 07:36.04
+K [E] - 07:38.09
+K [E] - 07:39.81
+K [E] - 07:41.99
+K [E] - 07:44.91
+M 554,292 @ 07:45.79
+M 550,299 @ 07:45.89
+M 547,306 @ 07:45.99
+M 545,314 @ 07:46.06
+M 543,320 @ 07:46.14
+M 541,326 @ 07:46.23
+M 538,331 @ 07:46.41
+M 533,337 @ 07:46.49
+M 529,341 @ 07:46.56
+M 525,345 @ 07:46.64
+M 521,348 @ 07:46.76
+M 516,349 @ 07:46.92
+K [2] - 07:47.08
+M 511,352 @ 07:47.13
+K [1] - 07:49.64
+K [1] - 07:51.54
+K [1] - 07:54.87
+Wave 49 started - 07:55.19
+M 509,357 @ 07:56.82
+8C 509,357 - 07:57.62
+K [E] - 08:01.13
+K [E] - 08:02.19
+M 509,357 @ 08:02.64
+K [E] - 08:03.56
+K [E] - 08:04.96
+K [E] - 08:06.21
+K [E] - 08:07.62
+K [E] - 08:08.91
+K [E] - 08:09.67
+6C 509,357 - 08:10.68
+K [E] - 08:12.59
+K [E] - 08:13.82
+K [E] - 08:15.01
+M 509,357 @ 08:15.69
+K [E] - 08:16.21
+K [E] - 08:17.31
+K [E] - 08:18.82
+M 516,352 @ 08:22.01
+M 544,326 @ 08:22.09
+M 559,304 @ 08:22.17
+M 567,291 @ 08:22.24
+M 572,281 @ 08:22.31
+M 579,266 @ 08:22.39
+M 582,257 @ 08:22.51
+M 586,248 @ 08:22.59
+M 588,242 @ 08:22.68
+M 591,229 @ 08:22.76
+M 594,220 @ 08:22.84
+M 597,214 @ 08:22.93
+M 600,209 @ 08:23.02
+M 603,205 @ 08:23.14
+M 609,203 @ 08:23.46
+M 614,201 @ 08:23.56
+M 610,204 @ 08:24.36
+M 605,207 @ 08:24.56
+M 600,208 @ 08:24.91
+K [1] - 08:25.17
+M 596,205 @ 08:25.80
+M 591,202 @ 08:25.87
+M 585,201 @ 08:25.96
+M 579,199 @ 08:26.04
+Wave 50 started - 08:26.64
+M 574,198 @ 08:27.36
+M 579,198 @ 08:27.51
+M 585,198 @ 08:27.57
+M 590,198 @ 08:27.67
+M 595,198 @ 08:28.74
+M 602,206 @ 08:28.81
+M 605,211 @ 08:29.32
+M 606,206 @ 08:30.46
+M 608,201 @ 08:30.85
+K [1] - 08:31.42
+K [1] - 08:32.72
+9C 608,201 - 08:33.60
+K [E] - 08:37.09
+K [E] - 08:38.17
+M 608,201 @ 08:38.61
+K [E] - 08:39.09
+K [E] - 08:40.09
+K [E] - 08:41.17
+K [E] - 08:42.46
+K [E] - 08:43.67
+K [E] - 08:47.54
+M 603,201 @ 08:50.02
+M 598,201 @ 08:50.15
+M 593,200 @ 08:50.29
+M 589,197 @ 08:50.92
+M 589,191 @ 08:51.39
+M 580,187 @ 08:51.47
+M 573,184 @ 08:51.56
+K [E] - 08:52.12
+M 568,184 @ 08:52.48
+M 557,182 @ 08:52.55
+M 557,177 @ 08:53.21
+M 563,177 @ 08:53.42
+M 569,175 @ 08:53.52
+M 574,173 @ 08:53.76
+M 580,171 @ 08:54.01
+K [1] - 08:54.19
+M 585,170 @ 08:55.09
+M 587,175 @ 08:55.49
+K [1] - 08:56.09
+M 588,181 @ 08:56.79
+9C 588,182 - 08:58.14
+K [E] - 09:02.71
+M 588,182 @ 09:03.16
+K [E] - 09:03.39
+K [E] - 09:04.29
+K [E] - 09:05.07
+K [E] - 09:05.85
+Wave 51 started - 09:05.92
+K [E] - 09:06.96
+K [E] - 09:08.07
+K [E] - 09:10.52
+M 583,183 @ 09:16.71
+M 578,183 @ 09:16.79
+M 573,183 @ 09:16.86
+M 568,183 @ 09:16.99
+M 563,183 @ 09:17.09
+M 556,183 @ 09:17.20
+M 550,180 @ 09:17.27
+M 542,180 @ 09:17.35
+M 533,178 @ 09:17.44
+M 526,177 @ 09:17.54
+M 514,173 @ 09:17.63
+M 508,172 @ 09:18.01
+M 511,187 @ 09:19.24
+M 523,232 @ 09:19.31
+M 540,272 @ 09:19.39
+M 567,316 @ 09:19.47
+M 624,376 @ 09:19.55
+M 689,427 @ 09:19.62
+M 754,471 @ 09:19.70
+M 774,487 @ 09:19.79
+M 826,510 @ 09:19.87
+M 860,522 @ 09:19.94
+M 892,537 @ 09:20.02
+M 899,540 @ 09:20.14
+C 899,541 - 09:20.22
+M 899,541 @ 09:20.39
+
+]==]
+
+-- ===== Parser: C, DC, TC, 4C..10C, M, K =====
+local function parseInputLog(logStr)
+    local out = {}
+    if not logStr or logStr == "" then return out end
+    for line in logStr:gmatch("[^\r\n]+") do
+        local clean = line:gsub("^%s+", ""):gsub("%s+$", "")
+        if clean ~= "" and not clean:match("^[Ww][Aa][Vv][Ee]") then
+            local m, s, c = clean:match("(%d+):(%d+)%.(%d+)%s*$")
+            if m then
+                local t = tonumber(m) * 60 + tonumber(s) + tonumber(c) / 100
+                local entry = nil
+
+                if clean:match("^DC%s") then
+                    local x, y = clean:match("(%d+),(%d+)")
+                    if x and y then
+                        entry = {time=t, type="click", count=2, x=tonumber(x), y=tonumber(y)}
+                    end
+                elseif clean:match("^TC%s") then
+                    local x, y = clean:match("(%d+),(%d+)")
+                    if x and y then
+                        entry = {time=t, type="click", count=3, x=tonumber(x), y=tonumber(y)}
+                    end
+                elseif clean:match("^C%s") then
+                    local x, y = clean:match("(%d+),(%d+)")
+                    if x and y then
+                        entry = {time=t, type="click", count=1, x=tonumber(x), y=tonumber(y)}
+                    end
+                else
+                    local nStr = clean:match("^(%d+)C%s")
+                    if nStr then
+                        local x, y = clean:match("(%d+),(%d+)")
+                        if x and y then
+                            local cnt = tonumber(nStr)
+                            if cnt > 10 then cnt = 10 end
+                            entry = {time=t, type="click", count=cnt, x=tonumber(x), y=tonumber(y)}
+                        end
+                    elseif clean:find("@", 1, true) or clean:match("^M%s") then
+                        local x, y = clean:match("(%d+),(%d+)")
+                        if x and y then
+                            entry = {time=t, type="move", x=tonumber(x), y=tonumber(y)}
+                        end
+                    else
+                        local k = clean:match("%[([%w])%]")
+                        if k then
+                            entry = {time=t, type="key", key=k}
+                        end
+                    end
+                end
+
+                if entry then table.insert(out, entry) end
+            end
+        end
+    end
+    return out
+end
+
+local numKeyMap = {
+    ["0"]=Enum.KeyCode.Zero, ["1"]=Enum.KeyCode.One, ["2"]=Enum.KeyCode.Two,
+    ["3"]=Enum.KeyCode.Three, ["4"]=Enum.KeyCode.Four, ["5"]=Enum.KeyCode.Five,
+    ["6"]=Enum.KeyCode.Six, ["7"]=Enum.KeyCode.Seven, ["8"]=Enum.KeyCode.Eight,
+    ["9"]=Enum.KeyCode.Nine,
+}
+local function keyToEnum(k)
+    if not k then return nil end
+    if numKeyMap[k] then return numKeyMap[k] end
+    local ok, kc = pcall(function() return Enum.KeyCode[k:upper()] end)
+    if ok then return kc end
+    return nil
+end
+
+local parsedInputs   = parseInputLog(INPUT_LOG)
+local replayStarted  = false
+local started        = false
+
+local INTER_CLICK_DELAY = 0.01
+
+local function scheduleClickChain(x, y, count)
+    local insetY = GuiService:GetGuiInset().Y
+    local sx, sy = x, y + insetY
+
+    local function fireNext(remaining, delayBefore)
+        local downDur = math.random(45, 75) / 1000
+        task.delay(delayBefore, function()
+            if _G.RA1_MacroDead then return end
+            pcall(function()
+                VirtualInputManager:SendMouseMoveEvent(sx, sy, game)
+                VirtualInputManager:SendMouseButtonEvent(sx, sy, 0, true, game, 1)
+            end)
+            task.delay(downDur, function()
+                if _G.RA1_MacroDead then return end
+                pcall(function()
+                    VirtualInputManager:SendMouseButtonEvent(sx, sy, 0, false, game, 1)
+                end)
+                if remaining > 1 then
+                    fireNext(remaining - 1, INTER_CLICK_DELAY)
+                end
+            end)
+        end)
+    end
+
+    fireNext(count, 0)
+end
+
+local function runReplay()
+    if #parsedInputs == 0 then return end
+    task.spawn(function()
+        local t0 = parsedInputs[1].time
+        local startClock = os.clock() - t0
+        local idx = 1
+        local insetY = GuiService:GetGuiInset().Y
+        local lastMoveX, lastMoveY = -999, -999
+
+        while idx <= #parsedInputs do
+            if _G.RA1_MacroDead then return end
+            local nowRel = os.clock() - startClock
+            local e = parsedInputs[idx]
+
+            if (e.time - t0) <= nowRel then
+                if e.type == "move" then
+                    if math.abs(e.x - lastMoveX) >= 2 or math.abs(e.y - lastMoveY) >= 2 then
+                        lastMoveX, lastMoveY = e.x, e.y
+                        pcall(function()
+                            VirtualInputManager:SendMouseMoveEvent(e.x, e.y + insetY, game)
+                        end)
+                    end
+                elseif e.type == "click" then
+                    scheduleClickChain(e.x, e.y, e.count or 1)
+                elseif e.type == "key" then
+                    local kc = keyToEnum(e.key)
+                    if kc then
+                        local downDur = math.random(45, 75) / 1000
+                        pcall(function()
+                            VirtualInputManager:SendKeyEvent(true, kc, false, game)
+                        end)
+                        task.delay(downDur, function()
+                            if _G.RA1_MacroDead then return end
+                            pcall(function()
+                                VirtualInputManager:SendKeyEvent(false, kc, false, game)
+                            end)
+                        end)
+                    end
+                end
+                idx = idx + 1
+            else
+                task.wait()
+            end
+        end
+        task.wait(0.3)
+    end)
+end
+
+task.spawn(function()
+    while not started do task.wait(0.1) end
+    while not replayStarted do
+        if _G.RA1_MacroDead then return end
+        if readWave() == 2 then replayStarted = true; task.spawn(runReplay); return end
+        task.wait(0.2)
+    end
+end)
+
+local dnfGui = Instance.new("ScreenGui"); dnfGui.Name = "1RA_DoNotTouch"; dnfGui.ResetOnSpawn = false; dnfGui.IgnoreGuiInset = true; dnfGui.DisplayOrder = 999; dnfGui.Enabled = false; dnfGui.Parent = GUIPARENT
+
+local dnfFrame = Instance.new("Frame")
+dnfFrame.Size = UDim2.new(0, 520, 0, 140)
+dnfFrame.Position = UDim2.new(0.5, -260, 0.5, -70)
+dnfFrame.BackgroundColor3 = THEME.bgDark
+dnfFrame.BackgroundTransparency = 1
+dnfFrame.BorderSizePixel = 0
+dnfFrame.Parent = dnfGui
+
+local dnfMain = Instance.new("TextLabel"); dnfMain.Size = UDim2.new(1, 0, 0.65, 0); dnfMain.BackgroundTransparency = 1; dnfMain.Text = "Do Not Touch"; dnfMain.TextColor3 = THEME.white; dnfMain.TextTransparency = 1; dnfMain.Font = Enum.Font.Antique; dnfMain.TextSize = 44; dnfMain.TextStrokeTransparency = 1; dnfMain.Parent = dnfFrame
+
+local dnfWatermark = Instance.new("TextLabel"); dnfWatermark.Size = UDim2.new(1, 0, 0.35, 0); dnfWatermark.Position = UDim2.new(0, 0, 0.65, 0); dnfWatermark.BackgroundTransparency = 1; dnfWatermark.Text = "1RA"; dnfWatermark.TextColor3 = THEME.accent; dnfWatermark.TextTransparency = 1; dnfWatermark.Font = Enum.Font.GothamMedium; dnfWatermark.TextSize = 20; dnfWatermark.TextStrokeTransparency = 1; dnfWatermark.Parent = dnfFrame
+
+local function showDoNotTouch()
+    dnfGui.Enabled = true
+    TweenService:Create(dnfFrame, TweenInfo.new(0.3, Enum.EasingStyle.Linear), {BackgroundTransparency = 0.2}):Play()
+    TweenService:Create(dnfMain, TweenInfo.new(0.3, Enum.EasingStyle.Linear), {TextTransparency = 0}):Play()
+    TweenService:Create(dnfWatermark, TweenInfo.new(0.3, Enum.EasingStyle.Linear), {TextTransparency = 0}):Play()
+end
+
+local function hideDoNotTouch()
+    TweenService:Create(dnfFrame, TweenInfo.new(1.5, Enum.EasingStyle.Linear), {BackgroundTransparency = 1}):Play()
+    TweenService:Create(dnfMain, TweenInfo.new(1.5, Enum.EasingStyle.Linear), {TextTransparency = 1}):Play()
+    TweenService:Create(dnfWatermark, TweenInfo.new(1.5, Enum.EasingStyle.Linear), {TextTransparency = 1}):Play()
+    task.delay(1.6, function() dnfGui.Enabled = false end)
+end
+
+task.spawn(function()
+    task.wait(0.5)
+    TweenService:Create(startBtn, TweenInfo.new(3, Enum.EasingStyle.Linear), {BackgroundColor3 = THEME.offGrey}):Play()
+
+    for i = 5, 0, -1 do
+        if _G.RA1_MacroDead then return end
+        startBtn.Text = "Start in " .. i .. "s"
+        if i == 3 then showDoNotTouch() end
+        if i == 1 then hideDoNotTouch() end
+        if i > 0 then task.wait(1) end
+    end
+    if _G.RA1_MacroDead then return end
+
+    local character = player.Character
+    if character then
+        local targetPosition = Vector3.new(79, 19, -63)
+        pcall(function() character:PivotTo(CFrame.new(targetPosition)) end)
+        task.wait(1)
+
+        local root = character:FindFirstChild("HumanoidRootPart"); local hum = character:FindFirstChildOfClass("Humanoid")
+        if root then root.Anchored = true end
+        if hum then
+            savedWalkSpeed = hum.WalkSpeed
+            savedJumpPower = hum.JumpPower
+            hum.WalkSpeed = 0
+            hum.JumpPower = 0
+            hum.JumpHeight = 0
+        end
+
+        -- Camera zoom distance: 35.9
+        local rotation = CFrame.fromEulerAnglesYXZ(math.rad(-90), math.rad(270), 0)
+        local camCFrame = CFrame.new(targetPosition - rotation.LookVector * 35.9) * rotation
+        camera.CFrame = camCFrame
+        startCameraLock(camCFrame)
+        cameraLocked = true
+    end
+
+    startBtn.Text = "Action"
+    startBtn.BackgroundColor3 = THEME.accent
+
+    pcall(function()
+        VirtualInputManager:SendMouseButtonEvent(973, 690, 0, true, game, 1)
+        task.wait(0.05); VirtualInputManager:SendMouseButtonEvent(973, 690, 0, false, game, 1)
+    end)
+
+    startBtn.Text = "Enabled"
+    startBtn.Active = false
+    started = true
+end)
+
+local stopMacroState = 0
+local confirmTimer = nil
+
+unlockBtn.MouseButton1Click:Connect(function()
+    if _G.RA1_MacroDead then return end
+
+    if stopMacroState == 0 then
+        stopMacroState = 1
+        unlockBtn.Text = "Confirm?"
+        if confirmTimer then task.cancel(confirmTimer) end
+        confirmTimer = task.delay(10, function()
+            if stopMacroState == 1 then
+                stopMacroState = 0
+                unlockBtn.Text = "Stop"
+            end
+        end)
+    elseif stopMacroState == 1 then
+        stopMacroState = 2
+        _G.RA1_MacroDead = true
+        if confirmTimer then task.cancel(confirmTimer) end
+
+        for _, v in pairs(frame:GetChildren()) do
+            if v:IsA("GuiObject") then v.Visible = false end
+        end
+
+        frame.BackgroundColor3 = Color3.fromRGB(0, 0, 0)
+        local disabledLabel = Instance.new("TextLabel")
+        disabledLabel.Size = UDim2.new(1, 0, 1, 0)
+        disabledLabel.BackgroundTransparency = 1
+        disabledLabel.Text = "Disabled"
+        disabledLabel.TextColor3 = THEME.accent
+        disabledLabel.Font = Enum.Font.GothamBold
+        disabledLabel.TextSize = 24
+        disabledLabel.TextStrokeTransparency = 1
+        disabledLabel.Parent = frame
+
+        stopCameraLock()
+        local character = player.Character
+        if character then
+            local root = character:FindFirstChild("HumanoidRootPart")
+            local hum = character:FindFirstChildOfClass("Humanoid")
+            if root then root.Anchored = false end
+            if hum then
+                hum.WalkSpeed = savedWalkSpeed
+                hum.JumpPower = savedJumpPower
+            end
+        end
+    end
+end)
+
+player.CharacterAdded:Connect(function() if not _G.RA1_MacroDead then stopCameraLock() end end)
+
+local oldGui = CoreGui:FindFirstChild("1RA_AutoPlayAgain")
+if oldGui then oldGui:Destroy() end
+if _G.RA1_AutoPlayAgain then _G.RA1_AutoPlayAgain = false end
+_G.RA1_AutoPlayAgain = true
+
+local enabled = true
+local lastClickAt = 0
+local lastClickedButton = nil
+
+local function norm(t)
+    if type(t) ~= "string" then return "" end
+    return (t:lower():gsub("%s+", " "):match("^%s*(.-)%s*$")) or ""
+end
+
+local function findPlayAgainButton()
+    local pg = player:FindFirstChild("PlayerGui")
+    if not pg then return nil end
+    local finalUI = pg:FindFirstChild("GameUI") and pg.GameUI:FindFirstChild("FinalUI")
+    if not finalUI or not finalUI.Visible then return nil end
+    for _, obj in ipairs(finalUI:GetDescendants()) do
+        if obj:IsA("TextButton") then
+            local txt = norm(obj.Text)
+            for _, d in ipairs(obj:GetDescendants()) do
+                if d:IsA("TextLabel") then txt = txt .. " " .. norm(d.Text) end
+            end
+            if txt:find("play again") then return obj end
+        end
+    end
+    return nil
+end
+
+local gui2 = Instance.new("ScreenGui"); gui2.Name = "1RA_AutoPlayAgain"; gui2.ResetOnSpawn = false; gui2.IgnoreGuiInset = true; gui2.Parent = CoreGui
+local btnUI = Instance.new("TextButton"); btnUI.AnchorPoint = Vector2.new(0.5, 0); btnUI.Position = UDim2.new(0.5, 0, 0, 4); btnUI.Size = UDim2.new(0, 20, 0, 12); btnUI.BackgroundColor3 = THEME.accent; btnUI.TextColor3 = Color3.new(1, 1, 1); btnUI.Font = Enum.Font.GothamBold; btnUI.TextSize = 8; btnUI.Text = "1RA"; btnUI.BorderSizePixel = 0; btnUI.AutoButtonColor = false; btnUI.Parent = gui2
+
+local function refreshUI()
+    btnUI.Text = "..."
+    btnUI.BackgroundColor3 = enabled and THEME.accent or THEME.offGrey
+end
+btnUI.MouseButton1Click:Connect(function() enabled = not enabled; refreshUI() end)
+refreshUI()
+
+task.spawn(function()
+    while true do
+        task.wait(0.15)
+        if _G.RA1_MacroDead then break end
+        if enabled and (os.clock() - lastClickAt >= 2.0) then
+            local btn = findPlayAgainButton()
+            if btn and btn ~= lastClickedButton then
+                btnUI.Text = "..."; btnUI.BackgroundColor3 = Color3.fromRGB(255, 165, 0)
+                queueAutoRejoin()
+
+                local center = btn.AbsolutePosition + (btn.AbsoluteSize / 2)
+                local clickX, clickY = center.X, center.Y + GuiService:GetGuiInset().Y
+                pcall(function()
+                    VirtualInputManager:SendMouseButtonEvent(clickX, clickY, 0, true, game, 1)
+                    task.wait(0.05)
+                    VirtualInputManager:SendMouseButtonEvent(clickX, clickY, 0, false, game, 1)
+                end)
+
+                lastClickAt = os.clock(); lastClickedButton = btn
+                task.delay(3, function() if lastClickedButton == btn then lastClickedButton = nil end; refreshUI() end)
+            end
+        end
+    end
+end)
